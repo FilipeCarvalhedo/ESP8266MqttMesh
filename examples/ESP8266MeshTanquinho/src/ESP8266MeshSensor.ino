@@ -73,21 +73,15 @@ String build_json();
 
 void setup()
 {
-
-    // pinMode(GREEN_LED, OUTPUT);
-    // pinMode(RELAY,     OUTPUT);
-    // pinMode(BUTTON,     INPUT);
-
     Serial.begin(115200);
+    
+    // Imprime informações de boot
+    Serial.println("\n\n=== ESP8266 Tanquinho Starting ===");
+    Serial.printf("Reset reason: %s\n", ESP.getResetReason().c_str());
+    Serial.printf("Free heap: %d bytes\n", ESP.getFreeHeap());
+    Serial.printf("Chip ID: %08X\n", ESP.getChipId());
+    
     tanquinho_init();
-
-    // delay(5000);
-    // mesh.setCallback(callback);
-    // mesh.begin();
-    // // //mesh.setup will initialize the filesystem
-    // if (SPIFFS.exists("/config")) {
-    //     read_config();
-    // }
 
     mesh.setCallback(callback);
     mesh.begin();
@@ -98,8 +92,11 @@ void setup()
         read_config();
     }
 
-    ESP.wdtDisable();  // desativa primeiro, se já estiver ligado
-    ESP.wdtEnable(WDTO_8S); // ativa o watchdog com timeout de 8 segundos
+    // Configura o watchdog corretamente para ESP8266
+    // O watchdog de hardware do ESP8266 reseta após ~6 segundos sem feed
+    ESP.wdtEnable(WDTO_8S);
+    
+    Serial.println("Setup completed successfully");
 }
 
 uint32 last_time = 0;
@@ -107,10 +104,13 @@ uint32_t last_time_on = 0;
 uint8_t flag_on = 0;
 uint8_t temp_count = 0;
 
+// Sistema de monitoramento de saúde
+uint32_t last_loop_time = 0;
+uint32_t loop_timeout_count = 0;
+#define MAX_LOOP_TIME 5000  // 5 segundos máximo por iteração
+
 void mqtt_loop()
 {
-    // ESP.wdtFeed(); // "Alimenta" o watchdog
-
     static unsigned long pressed = 0;
     static unsigned long lastSend = 0;
     static bool needToSend = false;
@@ -140,16 +140,14 @@ void mqtt_loop()
     }
 
     if (last_time + 1000 < now)
-    // if(pos == 1)
     {
         if (temp_count++ >= 10)
         {
             temp_count = 0;
+            // A cada 10 segundos, imprime status de saúde
+            Serial.printf("Health check - Free heap: %d, Uptime: %lu s\n", 
+                         ESP.getFreeHeap(), millis()/1000);
         }
-        // uint8_t state = tanquinho_get_state();
-        // Serial.println("Test");
-
-        // pos = 0;
 
         last_time = now;
     }
@@ -165,10 +163,38 @@ void mqtt_loop()
 
 void loop()
 {
-    ESP.wdtFeed(); // "Alimenta" o watchdog
-
+    unsigned long loop_start = millis();
+    
+    // Alimenta o watchdog no início do loop
+    ESP.wdtFeed();
+    
+    // Verifica se o loop anterior demorou muito
+    if (last_loop_time > 0 && (loop_start - last_loop_time) > MAX_LOOP_TIME)
+    {
+        loop_timeout_count++;
+        Serial.printf("WARNING: Loop took too long: %lu ms (count: %lu)\n", 
+                     (loop_start - last_loop_time), loop_timeout_count);
+        
+        // Se o loop está demorando muito consistentemente, reinicia
+        if (loop_timeout_count > 10)
+        {
+            Serial.println("CRITICAL: Too many slow loops, restarting...");
+            delay(1000);
+            ESP.restart();
+        }
+    }
+    else if (loop_timeout_count > 0)
+    {
+        loop_timeout_count--; // Recuperação gradual
+    }
+    
     mqtt_loop();
     tanquinho_update();
+    
+    last_loop_time = millis();
+    
+    // Alimenta o watchdog no final do loop também
+    yield(); // Dá tempo para o sistema WiFi processar
 }
 
 void callback(const char *topic, const char *msg)

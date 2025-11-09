@@ -4,6 +4,14 @@
 
 #include <Button.h>
 
+// Sistema de segurança e timeouts
+#define SAFETY_TIMEOUT_WATER_IN 600000  // 10 minutos máximo com água ligada
+#define SAFETY_TIMEOUT_MOTOR 3600000    // 1 hora máximo com motor ligado
+uint32_t safety_water_in_start = 0;
+uint32_t safety_motor_start = 0;
+bool safety_water_in_active = false;
+bool safety_motor_active = false;
+
 #define PIN_BUTTON_1 0
 #define PIN_BUTTON_2 2
 
@@ -208,11 +216,15 @@ static void tanquinhoAnalogRead(uint16_t *mode, uint16_t *water)
 {
 	digitalWrite_sr(POS_SR_ANL_SEL, 0);
 	uint32_t data = 0;
-	for (int i = 0; i < 1000; i++)
+	
+	// Leitura otimizada: 100 amostras ao invés de 1000 para evitar bloqueio longo
+	// Adiciona yields para manter o watchdog feliz
+	for (int i = 0; i < 100; i++)
 	{
 		data += analogRead(A0);
+		if (i % 20 == 0) yield(); // Yield a cada 20 leituras
 	}
-	data = data / 1000;
+	data = data / 100;
 	Serial.print("AnalogReadMode: ");
 	Serial.println(data);
 	uint16_t count = 0;
@@ -226,8 +238,6 @@ static void tanquinhoAnalogRead(uint16_t *mode, uint16_t *water)
 	{
 		if (data < analog_mode[i])
 		{
-			// Serial.printf("AnalogRead %u: ", i);
-			// Serial.println(data);
 			if (mode != NULL)
 			{
 				*mode = i - 1;
@@ -238,11 +248,14 @@ static void tanquinhoAnalogRead(uint16_t *mode, uint16_t *water)
 
 	digitalWrite_sr(POS_SR_ANL_SEL, 1);
 	data = 0;
-	for (int i = 0; i < 1000; i++)
+	
+	// Leitura otimizada para water também
+	for (int i = 0; i < 100; i++)
 	{
 		data += analogRead(A0);
+		if (i % 20 == 0) yield(); // Yield a cada 20 leituras
 	}
-	data = data / 1000;
+	data = data / 100;
 	Serial.print("AnalogReadWater: ");
 	Serial.println(data);
 	if (water != NULL)
@@ -255,15 +268,11 @@ static void tanquinhoAnalogRead(uint16_t *mode, uint16_t *water)
 		{
 			if (water != NULL)
 			{
-				//*water = i - 1;
 				*water = 3 - i;
 				break;
 			}
 		}
 	}
-
-	// Gambis to force state
-	// *water = 8;
 }
 
 uint32_t debaucing_pwr_button = 0;
@@ -415,9 +424,20 @@ static uint32_t time_finish_water_out = 0;
 static uint8_t flag_finish_water_out_force = 0;
 static uint32_t time_finish_water_out_force = 0;
 
+// Função de emergência para desligar tudo
+void emergency_shutdown()
+{
+	Serial.println("EMERGENCY SHUTDOWN!");
+	digitalWrite_sr(POS_SR_RELAY_1, 1); // Desliga água
+	digitalWrite_sr(POS_SR_RELAY_2, 1); // Desliga drenagem
+	digitalWrite_sr(POS_SR_RELAY_3, 1); // Desliga motor
+	safety_water_in_active = false;
+	safety_motor_active = false;
+	tanquinho_state = TANQUINHO_STATE_OFF;
+}
+
 void tanquinho_state_update()
 {
-
 	uint32_t current_millis = millis();
 
 	if (tanquinho_state_last != tanquinho_state)
@@ -428,10 +448,27 @@ void tanquinho_state_update()
 
 	update_capacity();
 
-	// if (current_millis >= (time_water_in_timeout + 500000)) // Cauntion to no let water in be on forever in some bug case
-	// {
-	// 	digitalWrite_sr(POS_SR_RELAY_1, 1);
-	// }
+	// Sistema de segurança: desliga água se ficar ligada muito tempo
+	if (safety_water_in_active)
+	{
+		if ((current_millis - safety_water_in_start) > SAFETY_TIMEOUT_WATER_IN)
+		{
+			Serial.println("SAFETY: Water in timeout! Forcing shutdown.");
+			digitalWrite_sr(POS_SR_RELAY_1, 1); // Desliga água
+			safety_water_in_active = false;
+			tanquinho_state = TANQUINHO_STATE_OFF;
+		}
+	}
+
+	// Sistema de segurança: desliga motor se ficar ligado muito tempo
+	if (safety_motor_active)
+	{
+		if ((current_millis - safety_motor_start) > SAFETY_TIMEOUT_MOTOR)
+		{
+			Serial.println("SAFETY: Motor timeout! Forcing shutdown.");
+			emergency_shutdown();
+		}
+	}
 
 	switch (tanquinho_state)
 	{
@@ -473,12 +510,16 @@ void tanquinho_state_update()
 			tanquinho_state_last = tanquinho_state;
 			digitalWrite_sr(POS_SR_RELAY_1, 0);
 			time_water_in_timeout = current_millis;
+			
+			// Ativa proteção de segurança para água
+			safety_water_in_active = true;
+			safety_water_in_start = current_millis;
 		}
-		// update_capacity();
 
 		if (capacity >= (2 + water))
 		{
 			digitalWrite_sr(POS_SR_RELAY_1, 1);
+			safety_water_in_active = false; // Desativa proteção
 			tanquinho_state = TANQUINHO_STATE_WASH;
 		}
 
@@ -489,6 +530,10 @@ void tanquinho_state_update()
 		{
 			tanquinho_state_last = tanquinho_state;
 			state_mode = TANQUINHO_STATE_MODE_1;
+			
+			// Ativa proteção de segurança para motor
+			safety_motor_active = true;
+			safety_motor_start = current_millis;
 		}
 		tanquinho_state_mode_update();
 
@@ -570,6 +615,10 @@ void tanquinho_state_update()
 			digitalWrite_sr(POS_SR_RELAY_3, 1);
 			digitalWrite_sr(POS_SR_LED_PWR, 0);
 			tanquinho_reset_step();
+			
+			// Desativa todas as proteções de segurança
+			safety_water_in_active = false;
+			safety_motor_active = false;
 		}
 
 		break;
@@ -787,12 +836,18 @@ void tanquinho_state_mode_update()
 	case TANQUINHO_STATE_MODE_EXIT:
 		tanquinho_state = TANQUINHO_STATE_WATER_OUT;
 		digitalWrite_sr(POS_SR_RELAY_3, 1);
+		
+		// Desativa proteção do motor quando sai do modo wash
+		safety_motor_active = false;
 		break;
 	}
 }
 
 void tanquinho_update()
 {
+	// Yield para manter o watchdog e WiFi felizes
+	yield();
+	
 	tanquinho_state_update();
 
 	if (button1.pressed())
@@ -804,14 +859,9 @@ void tanquinho_update()
 	{
 		tanquinho_act_button_handler();
 	}
-
-	// tanquinhoAnalogRead(&mode, &water);
-
-	// Serial.print("Water: ");
-	// Serial.println(water);
-	// Serial.print("Mode: ");
-	// Serial.println(mode);
-	// delay(500);
+	
+	// Yield adicional ao final
+	yield();
 }
 
 uint8_t tanquinho_get_state()
