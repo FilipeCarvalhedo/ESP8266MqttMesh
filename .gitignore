@@ -3,3 +3,4 @@ libraries
 .pioenvs
 .piolibdeps
 *.swp
+build

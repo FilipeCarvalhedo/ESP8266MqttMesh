@@ -18,13 +18,13 @@
  */
 
 /* Sonoff POW w/ DS18B20 attached to GPIO2(SDA) */
-#define GREEN_LED   15 //MTDO
-#define RELAY       12 //MTDI
-#define BUTTON       0 //GPIO0
-#define DS18B20      2 //GPIO2
-#define HLW8012_SEL  5 //GPIO5
-#define HLW8012_CF  14 //MTMS
-#define HLW8012_CF1 13 //MTCK
+#define GREEN_LED 15 // MTDO
+#define RELAY 34     // MTDI
+// #define BUTTON       0 //GPIO0
+#define DS18B20 2      // GPIO2
+#define HLW8012_SEL 20 // GPIO5
+#define HLW8012_CF 21  // MTMS
+#define HLW8012_CF1 13 // MTCK
 
 /* See credentials.h.examle for contents of credentials.h */
 #include "credentials.h"
@@ -32,34 +32,37 @@
 #include <ESP8266WiFi.h>
 #include <FS.h>
 #if HAS_DS18B20
-    #include <OneWire.h>
-    #include <DallasTemperature.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 #endif
 #if HAS_HLW8012
-    #include <HLW8012.h>
+#include <HLW8012.h>
 #endif
 
 #include <ESP8266MQTTMesh.h>
 
+#include <Servo.h>
+
+Servo myservo;
+
 #if HAS_DS18B20 && HAS_HLW8012
-    #define      FIRMWARE_ID        0x4455
+#define FIRMWARE_ID 0x4455
 #elif HAS_DS18B20
-    #define      FIRMWARE_ID        0x4454
+#define FIRMWARE_ID 0x4454
 #elif HAS_HLW8012
-    #define      FIRMWARE_ID        0x4453
+#define FIRMWARE_ID 0x4453
 #else
-    #define      FIRMWARE_ID        0x4452
+#define FIRMWARE_ID 0x4452
 #endif
 
-#define      FIRMWARE_VER       "0.8.1"
-//const char*  networks[]       = NETWORK_LIST;
+#define FIRMWARE_VER "0.8.1"
+// const char*  networks[]       = NETWORK_LIST;
 const wifi_conn networks[] = {
-    WIFI_CONN("foo", NETWORK_PASSWORD, NULL, false),
+    WIFI_CONN("RainesStar_D_2", "vR29bP9mDi", NULL, false),
     WIFI_CONN("bar", NETWORK_PASSWORD, "XX:XX:XX:XX:XX:XX", true),
-    NULL
-};
-const char*  mesh_password    = MESH_PASSWORD;
-const char*  mqtt_server      = MQTT_SERVER;
+    NULL};
+const char *mesh_password = MESH_PASSWORD;
+const char *mqtt_server = MQTT_SERVER;
 
 #if HAS_DS18B20
 OneWire oneWire(DS18B20);
@@ -68,17 +71,17 @@ DeviceAddress ds18b20Address;
 #endif
 
 #if HAS_HLW8012
-#define HLW8012_CURRENT_R           0.001
-#define HLW8012_VOLTAGE_R_UP        ( 5 * 470000 ) // Real: 2280k
-#define HLW8012_VOLTAGE_R_DOWN      ( 1000 ) // Real 1.009k
-#define HLW8012_UPDATE_INTERVAL     2000
-#define HLW8012_MIN_CURRENT         0.05
-#define HLW8012_MIN_POWER           10
+#define HLW8012_CURRENT_R 0.001
+#define HLW8012_VOLTAGE_R_UP (5 * 470000) // Real: 2280k
+#define HLW8012_VOLTAGE_R_DOWN (1000)     // Real 1.009k
+#define HLW8012_UPDATE_INTERVAL 2000
+#define HLW8012_MIN_CURRENT 0.05
+#define HLW8012_MIN_POWER 10
 HLW8012 hlw8012;
 unsigned int power_sum;
 unsigned int voltage_sum;
 double current_sum;
-double energy; //in Watt-Seconds
+double energy; // in Watt-Seconds
 unsigned long power_sample_count = 0;
 bool hlw8012Enabled = false;
 
@@ -91,13 +94,13 @@ unsigned int hlw8012_getVoltage();
 #endif
 
 ESP8266MQTTMesh mesh = ESP8266MQTTMesh::Builder(networks, mqtt_server)
-                     .setVersion(FIRMWARE_VER, FIRMWARE_ID)
-                     .setMeshPassword(mesh_password)
-                     .build();
+                           .setVersion(FIRMWARE_VER, FIRMWARE_ID)
+                           .setMeshPassword(mesh_password)
+                           .build();
 
 bool relayState = false;
 bool stateChanged = false;
-int  heartbeat  = 60000;
+int heartbeat = 2000;
 float temperature = 0.0;
 
 void read_config();
@@ -105,10 +108,92 @@ void save_config();
 void callback(const char *topic, const char *msg);
 String build_json();
 
-void setup() {
+#define MODEL_TANQUE 1
+#define MODEL_CAIXA_AGUA 2
+
+#define MODEL MODEL_TANQUE
+// #define MODEL MODEL_CAIXA_AGUA
+
+#if MODEL == MODEL_TANQUE
+// Tambor de agua
+#define CAPACITY_PIN_MAX 7
+#define CAPACITY_PIN_100 5
+#define CAPACITY_PIN_75 16
+#define CAPACITY_PIN_50 12
+#define CAPACITY_PIN_25 14
+#elif MODEL == MODEL_CAIXA_AGUA
+// Caixa de agua
+#define CAPACITY_PIN_MAX 7
+#define CAPACITY_PIN_100 5
+#define CAPACITY_PIN_75 16
+#define CAPACITY_PIN_50 12
+#define CAPACITY_PIN_25 14
+#endif
+
+#define RELAY_PIN_1 4
+#define RELAY_PIN_2 0
+
+#define REGISTRO_TIMEOUT 7000
+static uint32_t registro_last_time = 0;
+static uint8_t registro_flag = 0;
+static uint8_t registro_state = 0;
+
+void registro_parar()
+{
+    myservo.write(0);
+    myservo.detach();
+}
+
+void registro_fechar()
+{
+    if (registro_state == 1)
+    {
+        return;
+    }
+    myservo.attach(15);
+    myservo.write(106);
+    timer_registro_init();
+    registro_state = 1;
+}
+
+void registro_abrir()
+{
+    if (registro_state == 2)
+    {
+        return;
+    }
+    myservo.attach(15);
+    myservo.write(96);
+    timer_registro_init();
+    registro_state = 2;
+}
+
+void timer_registro_handler()
+{
+    registro_parar();
+}
+
+void timer_registro_init()
+{
+    registro_last_time = millis();
+    registro_flag = 1;
+}
+
+void timer_simple_update()
+{
+    uint32_t current_time = millis();
+    if (current_time >= registro_last_time + REGISTRO_TIMEOUT && registro_flag)
+    {
+        timer_registro_handler();
+        registro_flag = 0;
+    }
+}
+
+void setup()
+{
     pinMode(GREEN_LED, OUTPUT);
-    pinMode(RELAY,     OUTPUT);
-    pinMode(BUTTON,     INPUT);
+    pinMode(RELAY, OUTPUT);
+    // pinMode(BUTTON,     INPUT);
     Serial.begin(115200);
     delay(5000);
     mesh.setCallback(callback);
@@ -119,21 +204,165 @@ void setup() {
     ds18b20.setWaitForConversion(false);
     ds18b20.requestTemperatures();
 #endif
-Serial.println("HLW8012 start");
+    Serial.println("HLW8012 start");
 #if HAS_HLW8012
     hlw8012.begin(HLW8012_CF, HLW8012_CF1, HLW8012_SEL, HIGH, true);
     hlw8012.setResistors(HLW8012_CURRENT_R, HLW8012_VOLTAGE_R_UP, HLW8012_VOLTAGE_R_DOWN);
 #endif
-Serial.println("HLW8012 end");
-    //mesh.setup will initialize the filesystem
-    if (SPIFFS.exists("/config")) {
+    Serial.println("HLW8012 end");
+    // mesh.setup will initialize the filesystem
+    if (SPIFFS.exists("/config"))
+    {
         read_config();
     }
-Serial.println("config end");
+    Serial.println("config end");
     digitalWrite(RELAY, relayState);
+
+    pinMode(RELAY_PIN_1, OUTPUT);
+    pinMode(RELAY_PIN_2, OUTPUT);
+    digitalWrite(RELAY_PIN_1, HIGH);
+    digitalWrite(RELAY_PIN_2, LOW);
+    // pinMode(15, OUTPUT);
+    // pinMode(13, OUTPUT);
+    // pinMode(A0, OUTPUT);
+
+    // pinMode(15, OUTPUT);
+    // analogWrite(15, 700);
+
+    registro_parar();
+    // registro_fechar();
 }
 
-void loop() {
+uint8_t capacity;
+
+#define CAPACITY_TIME_UPDATE 50
+#define CAPACITY_AMOSTRAS 200
+#define CAPACITY_LIMIAR 15
+
+uint8_t capacity_pin[] =
+    {
+        CAPACITY_PIN_25,
+        CAPACITY_PIN_50,
+        CAPACITY_PIN_75,
+        CAPACITY_PIN_100};
+
+uint32_t last_capacity_time = 0;
+uint8_t capacity_count = 0;
+
+uint8_t capacity_vet[4] = {0};
+
+void capacity_handler()
+{
+    {
+        if (capacity >> 3 == 0x01)
+        {
+            capacity = 100;
+        }
+        else if (capacity >> 2 == 0x01)
+        {
+            capacity = 75;
+        }
+        else if (capacity >> 1 == 0x01)
+        {
+            capacity = 50;
+        }
+        else if (capacity >> 0 == 0x01)
+        {
+            capacity = 25;
+        }
+        else
+        {
+            capacity = 0;
+        }
+
+        // uint8 var = 0;
+        // var |= digitalRead(CAPACITY_PIN_100) << 0;
+        // var |= digitalRead(CAPACITY_PIN_75) << 1;
+        // var |= digitalRead(CAPACITY_PIN_50) << 2;
+        // var |= digitalRead(CAPACITY_PIN_25) << 3;
+
+        // if(digitalRead(CAPACITY_PIN_100) == 1)
+        // {
+        //     capacity = 100;
+        //     // digitalWrite(4, HIGH);
+        //     // digitalWrite(15, HIGH);
+        //     // digitalWrite(13, HIGH);
+        //     // digitalWrite(ADC, LOW);
+        // }
+        // else if(digitalRead(CAPACITY_PIN_75) == 1)
+        // {
+        //     capacity = 75;
+        //     // digitalWrite(4, LOW);
+        //     // digitalWrite(15, HIGH);
+        //     // digitalWrite(13, HIGH);
+        //     // digitalWrite(A0, LOW);
+        //     // digitalWrite(ADC, LOW);
+        // }
+        // else if(digitalRead(CAPACITY_PIN_50) == 1)
+        // {
+        //     capacity = 50;
+        //     // digitalWrite(4, LOW);
+        //     // digitalWrite(15, HIGH);
+        //     // digitalWrite(13, LOW);
+        //     // digitalWrite(A0, HIGH);
+        // }
+        // else if(digitalRead(CAPACITY_PIN_25) == 1)
+        // {
+        //     capacity = 25;
+        //     // digitalWrite(4, LOW);
+        //     // digitalWrite(15, HIGH);
+        //     // digitalWrite(13, LOW);
+        //     // digitalWrite(A0, LOW);
+        //     // digitalWrite(ADC0, HIGH);
+        // }
+        // else
+        // {
+        //     // digitalWrite(4, LOW);
+        //     // digitalWrite(15, LOW);
+        //     // digitalWrite(13, LOW);
+        //     // digitalWrite(A0, LOW);
+        //     capacity = 0;
+        // }
+
+        // capacity = var;
+    }
+}
+
+void update_capacity()
+{
+    uint32_t current_time = millis();
+    if (current_time > last_capacity_time + CAPACITY_TIME_UPDATE)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (digitalRead(capacity_pin[i]))
+            {
+                capacity_vet[i]++;
+            }
+        }
+
+        if (capacity_count++ >= CAPACITY_AMOSTRAS)
+        {
+            capacity = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (capacity_vet[i] > CAPACITY_LIMIAR)
+                {
+                    capacity |= 1 << i;
+                }
+                capacity_vet[i] = 0;
+            }
+            capacity_handler();
+            capacity_count = 0;
+            // capacity &= 0x0F;
+        }
+
+        last_capacity_time = current_time;
+    }
+}
+
+void loop()
+{
     static unsigned long pressed = 0;
     static unsigned long lastSend = 0;
     static bool needToSend = false;
@@ -141,40 +370,52 @@ void loop() {
     unsigned long now = millis();
 
 #if HAS_DS18B20
-    if (ds18b20.isConversionAvailable(ds18b20Address)) {
-        temperature = ds18b20.getTempF(ds18b20Address);
-        ds18b20.requestTemperatures();
-    }    
+    // if (ds18b20.isConversionAvailable(ds18b20Address)) {
+    //     temperature = ds18b20.getTempF(ds18b20Address);
+    //     ds18b20.requestTemperatures();
+    // }
 #endif
 
 #if HAS_HLW8012
-    if (! hlw8012Enabled && mesh.connected()) {
+    if (!hlw8012Enabled && mesh.connected())
+    {
         hlw8012_enable_interrupts(true);
-    } else if (hlw8012Enabled && ! mesh.connected()) {
+    }
+    else if (hlw8012Enabled && !mesh.connected())
+    {
         hlw8012_enable_interrupts(false);
     }
+
+    update_capacity();
+
     static unsigned long last_hlw8012_update = 0;
-    if (now - last_hlw8012_update > HLW8012_UPDATE_INTERVAL) {
+    if (now - last_hlw8012_update > HLW8012_UPDATE_INTERVAL)
+    {
+
         static unsigned int power[3] = {0};
         static unsigned int voltage[3] = {0};
         static double current[3] = {0};
-        for (int i = 0; i < 2; i++) {
-            power[i] = power[i+1];
-            voltage[i] = voltage[i+1];
-            current[i] = current[i+1];
+        for (int i = 0; i < 2; i++)
+        {
+            power[i] = power[i + 1];
+            voltage[i] = voltage[i + 1];
+            current[i] = current[i + 1];
         }
-        power[2]    = hlw8012_getActivePower();
-        voltage[2]  = hlw8012_getVoltage();
-        current[2]  = hlw8012_getCurrent();
+        power[2] = hlw8012_getActivePower();
+        voltage[2] = hlw8012_getVoltage();
+        current[2] = hlw8012_getCurrent();
 
-        //Spike removal
-        if (power[1] > 0 && power[0] == 0 && power[2] == 0) {
+        // Spike removal
+        if (power[1] > 0 && power[0] == 0 && power[2] == 0)
+        {
             power[1] = 0;
         }
-        if (current[1] > 0 && current[0] == 0 && current[2] == 0) {
+        if (current[1] > 0 && current[0] == 0 && current[2] == 0)
+        {
             current[1] = 0;
         }
-        if (voltage[1] > 0 && voltage[0] == 0 && voltage[2] == 0) {
+        if (voltage[1] > 0 && voltage[0] == 0 && voltage[2] == 0)
+        {
             voltage[1] = 0;
         }
         power_sum += power[0];
@@ -185,27 +426,32 @@ void loop() {
         last_hlw8012_update = now;
     }
 #endif
-    if (! digitalRead(BUTTON))  {
-        if(pressed == 0) {
-            relayState = ! relayState;
-            digitalWrite(RELAY, relayState);
-            stateChanged = true;
-        }
-        pressed = now;
-    } else if (pressed && now - pressed > 100) {
-        pressed = 0;
-    }
-    if (stateChanged) {
+    // if (! digitalRead(BUTTON))  {
+    //     if(pressed == 0) {
+    //         relayState = ! relayState;
+    //         digitalWrite(RELAY, relayState);
+    //         stateChanged = true;
+    //     }
+    //     pressed = now;
+    // } else if (pressed && now - pressed > 100) {
+    //     pressed = 0;
+    // }
+    if (stateChanged)
+    {
         save_config();
         needToSend = true;
         stateChanged = false;
-    } else if (now - lastSend > heartbeat) {
+    }
+    else if (now - lastSend > heartbeat)
+    {
         needToSend = true;
     }
-    if (! mesh.connected()) {
+    if (!mesh.connected())
+    {
         return;
     }
-    if (needToSend) {
+    if (needToSend)
+    {
         lastSend = now;
         String data = build_json();
 #if HAS_HLW8012
@@ -216,178 +462,265 @@ void loop() {
 #endif
         mesh.publish("status", data.c_str());
         needToSend = false;
-    }   
+    }
+
+    timer_simple_update();
 }
 
-void callback(const char *topic, const char *msg) {
-    if (0 == strcmp(topic, "heartbeat")) {
-       unsigned int hb = strtoul(msg, NULL, 10);
-       if (hb > 10000) {
-           heartbeat = hb;
-           save_config();
-       }
-    }
-    else if (0 == strcmp(topic, "state")) {
-       bool nextState = strtoul(msg, NULL, 10) ? true : false;
-       if (relayState != nextState) {
-           relayState = nextState;
-           digitalWrite(RELAY, relayState);
-           stateChanged = true;
-       }
-    }
-#if HAS_HLW8012
-    else if (0 == strcmp(topic, "expectedpower")) {
-       int pow = atoi(msg);
-       if (pow > 0) {
-           hlw8012.expectedActivePower(pow);
-           save_config();
-       }
-    }
-    else if (0 == strcmp(topic, "expectedvoltage")) {
-       int volt = atoi(msg);
-       if (volt > 0) {
-           hlw8012.expectedVoltage(volt);
-           save_config();
-       }
-    }
-    else if (0 == strcmp(topic, "expectedcurrent")) {
-       double current = atof(msg);
-       if (current > 0) {
-           hlw8012.expectedCurrent(current);
-           save_config();
-       }
-    }
-    else if (0 == strcmp(topic, "resetpower")) {
-       int state = atoi(msg);
-       if (state > 0) {
-           hlw8012.resetMultipliers();
-           save_config();
-       }
-    }
-#endif //HAS_HLW8012
-}
-
-String build_json() {
-    String msg = "{";
-    msg += " \"relay\":\"" + String(relayState ? "ON" : "OFF") + "\"";
-#if HAS_DS18B20
-        msg += ", \"temp\":" + String(temperature, 2);
-#endif
-#if HAS_HLW8012
-        double count = power_sample_count ? power_sample_count : 1;
-        double power   = (double)power_sum / count;
-        double current = (double)current_sum / count;
-        double voltage = (double)voltage_sum / count;
-        double apparent= voltage * current;
-        double pfactor = (apparent > 0) ? 100 * power / apparent : 100;
-        if (pfactor > 100) {
-            pfactor = 100;
+void callback(const char *topic, const char *msg)
+{
+    if (0 == strcmp(topic, "heartbeat"))
+    {
+        unsigned int hb = strtoul(msg, NULL, 10);
+        if (hb > 10000)
+        {
+            heartbeat = hb;
+            save_config();
         }
-        msg += ", \"power\":" + String(power, 3);
-        msg += ", \"current\":" + String(current, 3);
-        msg += ", \"voltage\":" + String(voltage, 3);
-        msg += ", \"pf\":" + String(pfactor, 3);
-        msg += ", \"energy\":" + String(energy / 3600, 3);      //Watt-Hours
-#endif
+    }
+    else if (0 == strcmp(topic, "state"))
+    {
+        bool nextState = strtoul(msg, NULL, 10) ? true : false;
+        if (relayState != nextState)
+        {
+            relayState = nextState;
+            digitalWrite(RELAY, relayState);
+            stateChanged = true;
+        }
+    }
+    else if (0 == strcmp(topic, "send"))
+    {
+        if (0 == strcmp(msg, "rele1on"))
+        {
+            digitalWrite(RELAY_PIN_1, LOW);
+        }
+        else if (0 == strcmp(msg, "rele2on"))
+        {
+            digitalWrite(RELAY_PIN_2, HIGH);
+        }
+        else if (0 == strcmp(msg, "rele1off"))
+        {
+            digitalWrite(RELAY_PIN_1, HIGH);
+        }
+        else if (0 == strcmp(msg, "rele2off"))
+        {
+            digitalWrite(RELAY_PIN_2, LOW);
+        }
+        else if (0 == strcmp(msg, "fechar"))
+        {
+            registro_fechar();
+        }
+        else if (0 == strcmp(msg, "abrir"))
+        {
+            registro_abrir();
+        }
+        else if (0 == strcmp(msg, "parar"))
+        {
+            registro_parar();
+        }
+        // else
+        // {
+        //      int16_t var = atoi(msg);
+        //     if(var <= 2048 && var >= -2048)
+        //     {
+        //         myservo.write(var);
+        //     }
+        // }
+    }
+#if HAS_HLW8012
+    else if (0 == strcmp(topic, "expectedpower"))
+    {
+        int pow = atoi(msg);
+        if (pow > 0)
+        {
+            hlw8012.expectedActivePower(pow);
+            save_config();
+        }
+    }
+    else if (0 == strcmp(topic, "expectedvoltage"))
+    {
+        int volt = atoi(msg);
+        if (volt > 0)
+        {
+            hlw8012.expectedVoltage(volt);
+            save_config();
+        }
+    }
+    else if (0 == strcmp(topic, "expectedcurrent"))
+    {
+        double current = atof(msg);
+        if (current > 0)
+        {
+            hlw8012.expectedCurrent(current);
+            save_config();
+        }
+    }
+    else if (0 == strcmp(topic, "resetpower"))
+    {
+        int state = atoi(msg);
+        if (state > 0)
+        {
+            hlw8012.resetMultipliers();
+            save_config();
+        }
+    }
+#endif // HAS_HLW8012
+}
+
+String build_json()
+{
+    String msg = "{";
+    //     msg += " \"relay\":\"" + String(relayState ? "ON" : "OFF") + "\"";
+    // #if HAS_DS18B20
+    //         msg += ", \"temp\":" + String(temperature, 2);
+    // #endif
+
+    msg += " \"Millis\":" + String(millis());
+    msg += ", \"Capacity\":" + String(capacity);
+    msg += ", \"State1\":" + String(!digitalRead(RELAY_PIN_1));
+    msg += ", \"State2\":" + String(digitalRead(RELAY_PIN_2));
+
+    // #if HAS_HLW8012
+    //         double count = power_sample_count ? power_sample_count : 1;
+    //         double power   = (double)power_sum / count;
+    //         double current = (double)current_sum / count;
+    //         double voltage = (double)voltage_sum / count;
+    //         double apparent= voltage * current;
+    //         double pfactor = (apparent > 0) ? 100 * power / apparent : 100;
+    //         if (pfactor > 100) {
+    //             pfactor = 100;
+    //         }
+    //         msg += ", \"power\":" + String(power, 3);
+    //         msg += ", \"current\":" + String(current, 3);
+    //         msg += ", \"voltage\":" + String(voltage, 3);
+    //         msg += ", \"pf\":" + String(pfactor, 3);
+    //         msg += ", \"energy\":" + String(energy / 3600, 3);      //Watt-Hours
+    // #endif
     msg += "}";
     return msg;
 }
 
-void read_config() {
+void read_config()
+{
     File f = SPIFFS.open("/config", "r");
-    if (! f) {
+    if (!f)
+    {
         Serial.println("Failed to read config");
         return;
     }
-    while(f.available()) {
+    while (f.available())
+    {
         char s[32];
         char key[32];
         const char *value;
-        s[f.readBytesUntil('\n', s, sizeof(s)-1)] = 0;
-        if (! ESP8266MQTTMesh::keyValue(s, '=', key, sizeof(key), &value)) {
+        s[f.readBytesUntil('\n', s, sizeof(s) - 1)] = 0;
+        if (!ESP8266MQTTMesh::keyValue(s, '=', key, sizeof(key), &value))
+        {
             continue;
         }
-        if (0 == strcmp(key, "RELAY")) {
+        if (0 == strcmp(key, "RELAY"))
+        {
             relayState = value[0] == '0' ? 0 : 1;
         }
-        else if (0 == strcmp(key, "HEARTBEAT")) {
+        else if (0 == strcmp(key, "HEARTBEAT"))
+        {
             heartbeat = atoi(value);
-            if (heartbeat < 1000) {
+            if (heartbeat < 1000)
+            {
                 heartbeat = 1000;
-            } else if (heartbeat > 60 * 60 * 1000) {
+            }
+            else if (heartbeat > 60 * 60 * 1000)
+            {
                 heartbeat = 5 * 60 * 1000;
             }
         }
 #if HAS_HLW8012
-        else if  (0 == strcmp(key, "hlw8012PowerMult")) {
+        else if (0 == strcmp(key, "hlw8012PowerMult"))
+        {
             double dbl = atof(value);
-            if (dbl > 0) hlw8012.setPowerMultiplier(dbl);
-             
+            if (dbl > 0)
+                hlw8012.setPowerMultiplier(dbl);
         }
-        else if  (0 == strcmp(key, "hlw8012CurrentMult")) {
+        else if (0 == strcmp(key, "hlw8012CurrentMult"))
+        {
             double dbl = atof(value);
-            if (dbl > 0) hlw8012.setCurrentMultiplier(dbl);
+            if (dbl > 0)
+                hlw8012.setCurrentMultiplier(dbl);
         }
-        else if  (0 == strcmp(key, "hlw8012VoltageMult")) {
+        else if (0 == strcmp(key, "hlw8012VoltageMult"))
+        {
             double dbl = atof(value);
-            if (dbl > 0) hlw8012.setVoltageMultiplier(dbl);
+            if (dbl > 0)
+                hlw8012.setVoltageMultiplier(dbl);
         }
-#endif //HAS_HLW8012
+#endif // HAS_HLW8012
     }
     f.close();
 }
 
-void save_config() {
+void save_config()
+{
     File f = SPIFFS.open("/config", "w");
-    if (! f) {
+    if (!f)
+    {
         Serial.println("Failed to write config");
         return;
     }
     f.print("RELAY=" + String(relayState ? "1" : "0") + "\n");
     f.print("HEARTBEAT=" + String(heartbeat) + "\n");
 #if HAS_HLW8012
-    f.print("hlw8012PowerMult="   + String(hlw8012.getPowerMultiplier()));
+    f.print("hlw8012PowerMult=" + String(hlw8012.getPowerMultiplier()));
     f.print("hlw8012CurrentMult=" + String(hlw8012.getCurrentMultiplier()));
     f.print("hlw8012VoltageMult=" + String(hlw8012.getVoltageMultiplier()));
 #endif
     f.close();
 }
 
-
 // When using interrupts we have to call the library entry point
 // whenever an interrupt is triggered
 #if HAS_HLW8012
-void hlw8012_cf1_interrupt() {
+void hlw8012_cf1_interrupt()
+{
     hlw8012.cf1_interrupt();
 }
 
-void hlw8012_cf_interrupt() {
+void hlw8012_cf_interrupt()
+{
     hlw8012.cf_interrupt();
 }
-void hlw8012_enable_interrupts(bool enabled) {
-    if (enabled) {
+void hlw8012_enable_interrupts(bool enabled)
+{
+    if (enabled)
+    {
         attachInterrupt(HLW8012_CF1, hlw8012_cf1_interrupt, CHANGE);
-        attachInterrupt(HLW8012_CF,  hlw8012_cf_interrupt,  CHANGE);
+        attachInterrupt(HLW8012_CF, hlw8012_cf_interrupt, CHANGE);
         hlw8012Enabled = true;
-    } else {
+    }
+    else
+    {
         detachInterrupt(HLW8012_CF1);
         detachInterrupt(HLW8012_CF);
         hlw8012Enabled = false;
     }
 }
-unsigned int hlw8012_getActivePower() {
+unsigned int hlw8012_getActivePower()
+{
     unsigned int power = hlw8012.getActivePower();
-    if (power < HLW8012_MIN_POWER) power = 0;
+    if (power < HLW8012_MIN_POWER)
+        power = 0;
     return power;
 }
 
-double hlw8012_getCurrent() {
+double hlw8012_getCurrent()
+{
     double current = hlw8012.getCurrent();
-    if (current < HLW8012_MIN_CURRENT) current = 0;
+    if (current < HLW8012_MIN_CURRENT)
+        current = 0;
     return current;
 }
 
-unsigned int hlw8012_getVoltage() {
+unsigned int hlw8012_getVoltage()
+{
     return hlw8012.getVoltage();
 }
 #endif

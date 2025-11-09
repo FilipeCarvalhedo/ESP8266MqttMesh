@@ -1,0 +1,4 @@
+#ifndef _CAPABILITIES_H_
+#define _CAPABILITIES_H_
+
+#endif //_CAPABILITIES_H_
